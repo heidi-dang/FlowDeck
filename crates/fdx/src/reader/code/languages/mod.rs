@@ -57,7 +57,7 @@ pub fn get_language_provider(ext: &str) -> Option<LanguageProvider> {
                 "decorated_definition",
             ],
         }),
-        "ts" => Some(LanguageProvider {
+        "ts" | "mts" | "cts" => Some(LanguageProvider {
             name: "typescript",
             grammar: typescript_grammar,
             symbol_node_types: vec![

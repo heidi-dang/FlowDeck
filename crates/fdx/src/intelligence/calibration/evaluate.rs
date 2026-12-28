@@ -304,13 +304,13 @@ pub fn run_calibration_with_source_artifact(
         .map(|execution| execution.duration_ms)
         .sum();
     let selection_ratio = (shadow_reference_count > 0)
-        .then(|| candidate_selected_count as f64 / shadow_reference_count as f64);
+        .then_some(candidate_selected_count as f64 / shadow_reference_count as f64);
     let runtime_cost_ratio = (shadow_reference_duration_ms > 0)
-        .then(|| candidate_execution_duration_ms as f64 / shadow_reference_duration_ms as f64);
+        .then_some(candidate_execution_duration_ms as f64 / shadow_reference_duration_ms as f64);
     let complete_reference = shadow_incomplete_count == 0 && !reference_truncated;
     let total_failing_signals = selected_failure_count + observed_shadow_miss_count;
     let signal_recall = (complete_reference && total_failing_signals > 0)
-        .then(|| selected_failure_count as f64 / total_failing_signals as f64);
+        .then_some(selected_failure_count as f64 / total_failing_signals as f64);
     let status = if complete_reference {
         CalibrationStatus::Complete
     } else {

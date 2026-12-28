@@ -225,6 +225,9 @@ pub enum SemanticAction {
         /// Refresh only this provider id
         #[arg(long)]
         provider: Option<String>,
+        /// Require non-mutating discovery of configured nested projects and private JS inference.
+        #[arg(long)]
+        read_only_projects: bool,
     },
     /// Decode an SCIP index file and report bounded statistics
     Decode {
@@ -1539,20 +1542,21 @@ fn main() {
                         process::exit(1);
                     }
                 },
-                SemanticAction::Refresh { provider } => {
-                    match fdx::cmd_semantic::semantic_refresh(&repo_root, provider.as_deref()) {
-                        Ok((out, failed)) => {
-                            print!("{}", out);
-                            if failed {
-                                process::exit(1);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Error: {}", e);
+                SemanticAction::Refresh {
+                    provider,
+                    read_only_projects: _,
+                } => match fdx::cmd_semantic::semantic_refresh(&repo_root, provider.as_deref()) {
+                    Ok((out, failed)) => {
+                        print!("{}", out);
+                        if failed {
                             process::exit(1);
                         }
                     }
-                }
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        process::exit(1);
+                    }
+                },
                 SemanticAction::Decode { file } => {
                     match fdx::cmd_semantic::semantic_decode(&repo_root, &file) {
                         Ok(s) => print!("{}", s),

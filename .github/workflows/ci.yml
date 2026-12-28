@@ -63,24 +63,27 @@ jobs:
       - run: npm ci
       - name: Build (dist required by packed-layout tests)
         run: npm run build
-      - name: Build native FDX for coverage execution
-        run: cargo build --manifest-path crates/fdx/Cargo.toml
+      # The settlement regression exercises production latency, not debug
+      # instrumentation overhead. Rust debug tests remain in the matrix.
+      - name: Build production native FDX for coverage execution
+        run: cargo build --release --manifest-path crates/fdx/Cargo.toml
       - name: Coverage check (unit tests)
         run: bun test tests/check-coverage.test.ts
       - name: Run source coverage with native FDX authority enabled
         env:
-          FDX_BINARY_PATH: ${{ github.workspace }}/target/debug/fdx
+          FDX_BINARY_PATH: ${{ github.workspace }}/target/release/fdx
         run: node scripts/check-coverage.mjs
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             native_authority: true
-            fdx_binary: target/debug/fdx
+            fdx_binary: target/release/fdx
           - os: macos-latest
             native_authority: false
           - os: windows-latest
@@ -98,9 +101,9 @@ jobs:
         if: matrix.native_authority
       - run: npm ci
       - run: npm run build
-      - name: Build Linux-native FDX for authority tests
+      - name: Build production Linux-native FDX for authority tests
         if: matrix.native_authority
-        run: cargo build --manifest-path crates/fdx/Cargo.toml
+        run: cargo build --release --manifest-path crates/fdx/Cargo.toml
       - name: Run tests with native FDX authority enabled
         if: matrix.native_authority
         env:
@@ -459,7 +462,8 @@ jobs:
 
   local-installer:
     name: Local Installer (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -488,7 +492,8 @@ jobs:
 
   packed-cli-matrix:
     name: Packed CLI (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:

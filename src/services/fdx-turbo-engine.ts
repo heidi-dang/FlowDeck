@@ -384,14 +384,41 @@ export class FdxTurboEngine {
       const key = this.requestKey("impact", paths.join(","));
       return await this.multiplex(key, async (innerSignal) => {
         if (!noCache && this.nativeDaemon.isHealthy()) {
+          let compactStarted = false;
           try {
-            const value = await this.nativeDaemon.request<Array<{ target: string }>>("impact", { paths, root: this.workspace }, { signal: innerSignal, timeoutMs: remainingDeadlineMs(totalDeadline) });
+            type ImpactPage = {
+              format: "impact_paths_v1";
+              targets: Array<{ target: string; inbound_paths: string[]; outbound_paths: string[]; unresolved_imports: string[] }>;
+              pagination: { offset: number; returned: number; total: number; has_more: boolean; next_offset: number | null; snapshot_sha256: string };
+            };
+            const requestArgs = { paths, root: this.workspace };
+            const request = (args: Record<string, unknown>) => this.nativeDaemon.request<Array<{ target: string }> | ImpactPage>("impact", args, { signal: innerSignal, timeoutMs: remainingDeadlineMs(totalDeadline) });
+            const value = await request(requestArgs);
             this.markDaemonHealthy();
-            if (value && value.length > 0) {
+            if (Array.isArray(value) && value.length > 0) {
               return { source: "daemon", text: "[FDX Native] Impact\n" + value.map((v) => "  " + v.target).join("\n") };
             }
+            if (!Array.isArray(value) && value?.format === "impact_paths_v1") {
+              compactStarted = true;
+              const pages = [value];
+              let last = value;
+              // Bound the aggregate independently of the daemon's per-page
+              // budget. Never represent a partial traversal as complete.
+              while (last.pagination.has_more && pages.length < 10) {
+                const next = last.pagination.next_offset;
+                if (next === null || next <= last.pagination.offset) throw new Error("FDX_INVALID_IMPACT_CONTINUATION");
+                const page = await request({ ...requestArgs, compact: true, offset: next, snapshot: value.pagination.snapshot_sha256 });
+                if (Array.isArray(page) || page.format !== "impact_paths_v1" || page.pagination.offset !== next || page.pagination.snapshot_sha256 !== value.pagination.snapshot_sha256 || page.pagination.total !== value.pagination.total) {
+                  throw new Error("FDX_INVALID_IMPACT_CONTINUATION");
+                }
+                pages.push(page);
+                last = page;
+              }
+              const complete = !last.pagination.has_more;
+              return { source: "daemon", text: "[FDX Native] Impact (compact paths; structural assurance)\n" + JSON.stringify({ complete, pages, next_offset: last.pagination.next_offset, snapshot_sha256: value.pagination.snapshot_sha256 }) };
+            }
           } catch (err) {
-            if (isAbortError(err) || innerSignal.aborted) throw err;
+            if (compactStarted || isAbortError(err) || innerSignal.aborted) throw err;
             this.markDaemonUnavailable();
           }
         }

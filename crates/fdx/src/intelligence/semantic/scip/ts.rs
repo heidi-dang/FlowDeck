@@ -5,8 +5,7 @@
 //!
 //! Invocation contract (pinned against @sourcegraph/scip-typescript v0.4.0):
 //! `scip-typescript index --cwd <workspace> --output <out> --no-progress-bar`
-//! plus `--infer-tsconfig` when the workspace has no tsconfig.json and JS
-//! files are present.
+//! Explicit nested project configs and private temporary JS config; never writes inference into the repository.
 //!
 //! Fingerprint inputs: executable identity + version, SCIP schema version,
 //! and relevant resolution configuration (tsconfig.json, jsconfig.json,
@@ -40,6 +39,84 @@ pub const CONFIG_FILES: &[&str] = &[
     "bun.lock",
     "bun.lockb",
 ];
+
+// Bounded discovery uses the same ignore-aware repository walker, without
+// following symlinks or writing an inferred tsconfig into the workspace.
+struct TypeScriptProjects {
+    configs: Vec<PathBuf>,
+    inferred_js: Vec<PathBuf>,
+    fingerprint_inputs: Vec<PathBuf>,
+}
+fn discover_typescript_projects(root: &Path) -> Result<TypeScriptProjects, std::io::Error> {
+    let root = root.canonicalize()?;
+    let mut configs = Vec::new();
+    let mut js = Vec::new();
+    let mut inputs = Vec::new();
+    let mut count = 0;
+    for entry in crate::reader::build_standard_walker(&root).build() {
+        let entry = entry.map_err(std::io::Error::other)?;
+        if !entry.file_type().is_some_and(|x| x.is_file()) {
+            continue;
+        }
+        count += 1;
+        if count > 50_000 {
+            return Err(std::io::Error::other(
+                "semantic config discovery file bound exceeded",
+            ));
+        }
+        let path = entry.path();
+        let name = path.file_name().and_then(|x| x.to_str()).unwrap_or("");
+        if CONFIG_FILES.contains(&name) {
+            if inputs.len() >= 1000 {
+                return Err(std::io::Error::other("semantic config bound exceeded"));
+            }
+            inputs.push(
+                path.strip_prefix(&root)
+                    .map_err(std::io::Error::other)?
+                    .to_path_buf(),
+            );
+            if matches!(name, "tsconfig.json" | "jsconfig.json") {
+                configs.push(path.to_path_buf());
+            }
+        }
+        if matches!(
+            path.extension().and_then(|x| x.to_str()),
+            Some("js" | "jsx" | "mjs" | "cjs")
+        ) {
+            if js.len() >= 10_000 {
+                return Err(std::io::Error::other("semantic JS source bound exceeded"));
+            }
+            js.push(path.to_path_buf());
+        }
+    }
+    configs.sort();
+    configs.dedup();
+    inputs.sort();
+    inputs.dedup();
+    js.sort();
+    js.dedup();
+    // A configured subtree is authoritative. Infer only JS files outside
+    // every declared project to avoid indexing the same file twice.
+    js.retain(|file| {
+        !configs
+            .iter()
+            .any(|c| c.parent().is_some_and(|d| file.starts_with(d)))
+    });
+    Ok(TypeScriptProjects {
+        configs,
+        inferred_js: js,
+        fingerprint_inputs: inputs,
+    })
+}
+
+fn project_config_fingerprint(root: &Path) -> Result<String, std::io::Error> {
+    let mut inputs = discover_typescript_projects(root)?.fingerprint_inputs;
+    inputs.extend(CONFIG_FILES.iter().map(PathBuf::from));
+    inputs.sort();
+    inputs.dedup();
+    let refs: Vec<_> = inputs.iter().map(PathBuf::as_path).collect();
+    fingerprint_config_files(root, &refs)
+}
 
 fn executable_override() -> Option<PathBuf> {
     std::env::var_os("SCIP_TYPESCRIPT_BIN").map(PathBuf::from)
@@ -102,7 +179,10 @@ impl ScipTypescriptProvider {
 
     /// Whether the workspace root contains TypeScript/JavaScript sources.
     fn workspace_has_ts_sources(&self, repo_root: &Path) -> bool {
-        has_sources_with_extensions(repo_root, &["ts", "tsx", "js", "jsx", "mjs", "cjs"])
+        has_sources_with_extensions(
+            repo_root,
+            &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
+        )
     }
 
     #[allow(dead_code)]
@@ -160,8 +240,7 @@ impl SemanticProvider for ScipTypescriptProvider {
         )
         .map_err(|e| SemanticProviderError::Failed(format!("cannot hash executable: {}", e)))?;
         let version = persisted_version.unwrap_or("");
-        let config_files: Vec<&Path> = CONFIG_FILES.iter().map(Path::new).collect();
-        let config_fingerprint = fingerprint_config_files(repo_root, &config_files)?;
+        let config_fingerprint = project_config_fingerprint(repo_root)?;
         Ok(ProviderFingerprint::compute(
             version,
             &exec_identity,
@@ -183,8 +262,7 @@ impl SemanticProvider for ScipTypescriptProvider {
         let version = probe_version(&exec, &[]).ok_or_else(|| {
             SemanticProviderError::Failed("cannot probe scip-typescript version".to_string())
         })?;
-        let config_files: Vec<&Path> = CONFIG_FILES.iter().map(Path::new).collect();
-        let config_fingerprint = fingerprint_config_files(repo_root, &config_files)?;
+        let config_fingerprint = project_config_fingerprint(repo_root)?;
         Ok(ProviderFingerprint::compute(
             &version,
             &exec_identity,
@@ -259,12 +337,29 @@ impl SemanticProvider for ScipTypescriptProvider {
             output_str.clone(),
             "--no-progress-bar".to_string(),
         ];
-        // Infer a tsconfig for pure-JS projects (scip-typescript flag).
-        let has_tsconfig = request.repo_root.join("tsconfig.json").exists();
-        let has_jsconfig = request.repo_root.join("jsconfig.json").exists();
-        if !has_tsconfig && !has_jsconfig {
-            args.push("--infer-tsconfig".to_string());
+        let projects = discover_typescript_projects(&request.repo_root)?;
+        for config in projects.configs {
+            args.push(config.to_string_lossy().into_owned());
         }
+        // scip-typescript's infer flag writes into the source tree. A private
+        // temporary project with explicit JS files avoids that side effect.
+        let _temp = if !projects.inferred_js.is_empty() {
+            let dir = tempfile::tempdir()?;
+            let config = dir.path().join("jsconfig.json");
+            let paths: Vec<_> = projects
+                .inferred_js
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            std::fs::write(&config,serde_json::to_vec(&serde_json::json!({
+                "compilerOptions":{"allowJs":true,"checkJs":false,"noEmit":true,"target":"ES2022","module":"ESNext","moduleResolution":"Bundler"},
+                "files":paths
+            })).map_err(std::io::Error::other)?)?;
+            args.push(config.to_string_lossy().into_owned());
+            Some(dir)
+        } else {
+            None
+        };
 
         let outcome = run_bounded_process(
             &exec,
@@ -409,6 +504,26 @@ mod tests {
         let d = p.discover(dir.path()).unwrap();
         assert!(!d.supported);
         assert!(d.reasons.iter().any(|r| r.contains("no TypeScript")));
+    }
+
+    #[test]
+    fn nested_configs_and_unconfigured_js_are_discovered_without_mutation() {
+        let d = tempfile::tempdir().unwrap();
+        let ts = d.path().join("ts");
+        let js = d.path().join("js");
+        std::fs::create_dir(&ts).unwrap();
+        std::fs::create_dir(&js).unwrap();
+        let cfg = ts.join("tsconfig.json");
+        std::fs::write(&cfg, "{}").unwrap();
+        std::fs::write(ts.join("a.ts"), "export const a = 1;").unwrap();
+        std::fs::write(js.join("b.js"), "export const b = 1;").unwrap();
+        let projects = discover_typescript_projects(d.path()).unwrap();
+        assert_eq!(projects.configs, vec![cfg.clone()]);
+        assert_eq!(projects.inferred_js, vec![js.join("b.js")]);
+        assert!(!js.join("tsconfig.json").exists());
+        let old = project_config_fingerprint(d.path()).unwrap();
+        std::fs::write(cfg, "{\"compilerOptions\":{\"strict\":true}}").unwrap();
+        assert_ne!(old, project_config_fingerprint(d.path()).unwrap());
     }
 
     #[test]

@@ -136,4 +136,28 @@ describe("FdxTurboEngine — native daemon first + fallback + stats", () => {
     const im = await engine.impact([join(source, "a.ts")])
     expect(["daemon", "index", "fallback"]).toContain(im.source)
   })
+  it.skipIf(bin === null)("consumes high-fanout compact native impact results instead of falling back", async () => {
+    const { root, source } = makeRoot()
+    for (let i = 0; i < 1005; i++) {
+      writeFileSync(join(source, `consumer-${i}.ts`), "import { Alpha } from './a'; Alpha();")
+    }
+    const engine = new FdxTurboEngine({
+      workspace: root,
+      makeNativeDaemon: () => fdxNativeDaemonFactory.create({ repo: root, binaryPath: bin! }),
+    })
+    try {
+      const result = await engine.impact([join(source, "a.ts")])
+      expect(result.source).toBe("daemon")
+      const payload = JSON.parse(result.text.slice(result.text.indexOf("\n") + 1))
+      expect(payload.complete).toBe(true)
+      expect(payload.pages).toHaveLength(2)
+      const dependents = payload.pages.flatMap((p: { targets: Array<{ inbound_paths: string[] }> }) => p.targets[0].inbound_paths)
+      expect(new Set(dependents).size).toBe(1005)
+      expect(dependents).toHaveLength(1005)
+      expect(payload.next_offset).toBeNull()
+    } finally {
+      await engine.stop()
+    }
+  }, 15000)
+
 })

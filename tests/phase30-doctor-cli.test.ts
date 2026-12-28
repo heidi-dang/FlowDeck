@@ -189,7 +189,7 @@ describe("Phase 30 — Doctor CLI Service", () => {
     try {
       // Isolated HOME with a valid user config: the config.opencode_user
       // auto-fix would otherwise run a real installer (slow, side-effecting).
-      const res = runCli(["doctor", "--apply-recommended"], { HOME: home, USERPROFILE: home });
+      const res = runCli(["doctor", "--apply-recommended"], { HOME: home, USERPROFILE: home, OPENCODE_CONFIG_DIR: join(home, ".config", "opencode"), XDG_CONFIG_HOME: join(home, ".config") });
       expect([0, 1]).toContain(res.code);
     } finally {
       rmSync(home, { recursive: true, force: true })

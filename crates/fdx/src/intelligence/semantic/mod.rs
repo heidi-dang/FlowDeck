@@ -52,7 +52,7 @@ impl LanguageId {
     /// Parse from a language identifier or SCIP \`Document.language\` value.
     pub fn from_str_opt(s: &str) -> Option<LanguageId> {
         match s.to_ascii_lowercase().as_str() {
-            "typescript" | "ts" | "tsx" => Some(LanguageId::TypeScript),
+            "typescript" | "ts" | "tsx" | "mts" | "cts" => Some(LanguageId::TypeScript),
             "javascript" | "js" | "jsx" | "mjs" | "cjs" => Some(LanguageId::JavaScript),
             "rust" | "rs" => Some(LanguageId::Rust),
             _ => None,
@@ -71,7 +71,7 @@ impl LanguageId {
     /// File extensions this language is associated with (used by fallbacks).
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            LanguageId::TypeScript => &["ts", "tsx"],
+            LanguageId::TypeScript => &["ts", "tsx", "mts", "cts"],
             LanguageId::JavaScript => &["js", "jsx", "mjs", "cjs"],
             LanguageId::Rust => &["rs"],
         }

@@ -9,6 +9,7 @@ use crate::intelligence::db::EvidenceDatabase;
 use crate::intelligence::semantic::fallback::{
     structural_references, FallbackReference, FallbackRole,
 };
+use crate::intelligence::semantic::health::ProviderFreshness;
 use crate::intelligence::semantic::provider::ProviderState;
 use crate::intelligence::semantic::registry::ProviderRegistry;
 use crate::intelligence::semantic::router::{
@@ -92,6 +93,78 @@ type ScipResolved = (
     Option<String>,
 );
 
+/// Resolve a plain name only when a unique, fresh, language-matching SCIP
+/// definition is available. Otherwise decline semantic completeness.
+fn resolve_scip_identity(
+    db: &EvidenceDatabase,
+    lang: LanguageId,
+    symbol: &str,
+    states: &[ProviderState],
+) -> Result<Option<String>, QueryError> {
+    let simple = !symbol.is_empty()
+        && symbol
+            .chars()
+            .all(|c| c == '_' || c == '$' || c.is_alphanumeric());
+    let mut stmt = db.conn.prepare(
+        "SELECT symbol_identity,canonical_path,provider,provider_fingerprint,metadata
+         FROM nodes WHERE stale=0 AND provider IS NOT NULL AND symbol_identity IS NOT NULL
+         AND (symbol_identity=?1 OR (?2 AND instr(symbol_identity,?1)>0
+         AND EXISTS(SELECT 1 FROM edges e WHERE e.to_node=nodes.stable_id AND e.kind='defines'
+                    AND e.provider='scip' AND e.stale=0)))
+         LIMIT 10001",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![symbol, simple])?;
+    let mut identities = std::collections::BTreeSet::new();
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        count += 1;
+        if count > 10000 {
+            return Ok(None);
+        }
+        let identity: String = row.get(0)?;
+        let path: Option<String> = row.get(1)?;
+        let provider: String = row.get(2)?;
+        let fingerprint: Option<String> = row.get(3)?;
+        let metadata: Option<String> = row.get(4)?;
+        let matching_language = path
+            .as_deref()
+            .and_then(|p| Path::new(p).extension())
+            .and_then(|e| e.to_str())
+            .map(|e| lang.extensions().contains(&e))
+            .unwrap_or(false);
+        let fresh = states.iter().any(|state| {
+            state.provider_id() == provider
+                && state.freshness == ProviderFreshness::Fresh
+                && state.scope.languages.contains(&lang)
+                && fingerprint.as_deref() == Some(state.fingerprint.digest.as_str())
+        });
+        if !matching_language || !fresh {
+            continue;
+        }
+        let exact = identity == symbol;
+        let suffix_match = [
+            format!("/{symbol}()."),
+            format!("/{symbol}."),
+            format!("/{symbol}#"),
+            format!("#{symbol}()."),
+            format!("#{symbol}."),
+        ]
+        .iter()
+        .any(|suffix| identity.ends_with(suffix.as_str()));
+        if exact
+            || (simple
+                && (parse_display_name(metadata.as_deref()).as_deref() == Some(symbol)
+                    || suffix_match))
+        {
+            identities.insert(identity);
+        }
+        if identities.len() > 1 {
+            return Ok(None);
+        }
+    }
+    Ok(identities.into_iter().next())
+}
+
 /// Resolve the SCIP graph reference set for a symbol: the symbol node plus
 /// incoming semantic edges with occurrence positions. Returns the provider
 /// that produced the node so provenance stays precise.
@@ -163,9 +236,9 @@ fn query_scip(db: &EvidenceDatabase, symbol: &str) -> Result<Option<ScipResolved
                 symbol: symbol.to_string(),
                 display_name: parse_display_name(symbol_meta.as_deref()),
                 path: path.clone(),
-                start_line: pos.start_line,
+                start_line: pos.start_line.saturating_add(1),
                 start_character: pos.start_character,
-                end_line: pos.end_line,
+                end_line: pos.end_line.saturating_add(1),
                 end_character: pos.end_character,
                 role,
             });
@@ -287,25 +360,29 @@ pub fn query_references(
     match plan.primary {
         EvidenceSource::Scip => {
             if let Some(d) = db {
-                if let Some((scip_refs, provider, fp, src_id, src_hash)) = query_scip(d, symbol)? {
-                    return Ok(ReferenceResult {
-                        references: scip_refs,
-                        provenance: EvidenceProvenance {
-                            provider: if provider.is_empty() {
-                                None
-                            } else {
-                                Some(provider)
+                if let Some(identity) = resolve_scip_identity(d, lang, symbol, &states)? {
+                    if let Some((scip_refs, provider, fp, src_id, src_hash)) =
+                        query_scip(d, &identity)?
+                    {
+                        return Ok(ReferenceResult {
+                            references: scip_refs,
+                            provenance: EvidenceProvenance {
+                                provider: if provider.is_empty() {
+                                    None
+                                } else {
+                                    Some(provider)
+                                },
+                                provider_fingerprint: fp,
+                                strength: EvidenceStrength::Precise,
+                                source_identity: src_id,
+                                source_hash: src_hash,
+                                degraded: false,
                             },
-                            provider_fingerprint: fp,
-                            strength: EvidenceStrength::Precise,
-                            source_identity: src_id,
-                            source_hash: src_hash,
-                            degraded: false,
-                        },
-                        completeness: plan.completeness_cap,
-                        intent,
-                        source: EvidenceSource::Scip,
-                    });
+                            completeness: plan.completeness_cap,
+                            intent,
+                            source: EvidenceSource::Scip,
+                        });
+                    }
                 }
             }
             // Symbol not present in a fresh provider graph (or no database):

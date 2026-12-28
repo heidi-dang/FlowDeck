@@ -175,6 +175,57 @@ fn reference_query_uses_fresh_scip_with_precise_provenance() {
     let _ = _pd;
 }
 #[test]
+fn unique_plain_name_uses_precise_provider_and_one_based_positions() {
+    let (_pd, repo, _g) = seed_provider("ok", "basic-ts.scip");
+    let provider = ScipTypescriptProvider::new();
+    refresh_provider(repo.path(), &provider, true).unwrap();
+    let db = open_db(repo.path());
+    let simple = query_references(
+        repo.path(),
+        Some(&db),
+        LanguageId::TypeScript,
+        "foo",
+        IntelligenceIntent::ReferenceComplete,
+    )
+    .unwrap();
+    let exact = query_references(
+        repo.path(),
+        Some(&db),
+        LanguageId::TypeScript,
+        "scip-typescript npm mypkg 1.0.0 src/a.ts/foo().",
+        IntelligenceIntent::ReferenceComplete,
+    )
+    .unwrap();
+    assert!(!simple.provenance.degraded);
+    assert_eq!(simple.references, exact.references);
+    assert!(simple.references.iter().all(|r| r.start_line >= 1));
+    let wrong_language = query_references(
+        repo.path(),
+        Some(&db),
+        LanguageId::JavaScript,
+        "foo",
+        IntelligenceIntent::ReferenceComplete,
+    )
+    .unwrap();
+    assert!(wrong_language.provenance.degraded);
+    db.conn.execute("INSERT INTO nodes(stable_id,kind,canonical_path,symbol_identity,package_identity,metadata,provider,provider_fingerprint,generation,source_hash,stale,source_identity)
+        SELECT 'ambiguous-test',kind,canonical_path,'scip-typescript npm mypkg 1.0.0 src/other.ts/foo().',package_identity,metadata,provider,provider_fingerprint,generation,source_hash,stale,source_identity
+        FROM nodes WHERE symbol_identity='scip-typescript npm mypkg 1.0.0 src/a.ts/foo().' AND provider IS NOT NULL LIMIT 1", []).unwrap();
+    db.conn.execute("INSERT INTO edges(stable_id,from_node,to_node,kind,provider,provider_fingerprint,strength,source_identity,source_hash,created_revision,updated_revision,stale)
+        SELECT 'ambiguous-definition',from_node,'ambiguous-test',kind,provider,provider_fingerprint,strength,source_identity,source_hash,created_revision,updated_revision,stale
+        FROM edges WHERE kind='defines' AND to_node IN (SELECT stable_id FROM nodes WHERE symbol_identity='scip-typescript npm mypkg 1.0.0 src/a.ts/foo().') LIMIT 1", []).unwrap();
+    let ambiguous = query_references(
+        repo.path(),
+        Some(&db),
+        LanguageId::TypeScript,
+        "foo",
+        IntelligenceIntent::ReferenceComplete,
+    )
+    .unwrap();
+    assert!(ambiguous.provenance.degraded);
+}
+
+#[test]
 fn missing_provider_is_negative_evidence_never() {
     let (_pd, repo, _g) = seed_provider("ok", "basic-ts.scip");
     let provider = ScipTypescriptProvider::new();
