@@ -83,7 +83,7 @@ jobs:
         include:
           - os: ubuntu-latest
             native_authority: true
-            fdx_binary: target/debug/fdx
+            fdx_binary: target/release/fdx
           - os: macos-latest
             native_authority: false
           - os: windows-latest
@@ -101,9 +101,9 @@ jobs:
         if: matrix.native_authority
       - run: npm ci
       - run: npm run build
-      - name: Build Linux-native FDX for authority tests
+      - name: Build production Linux-native FDX for authority tests
         if: matrix.native_authority
-        run: cargo build --manifest-path crates/fdx/Cargo.toml
+        run: cargo build --release --manifest-path crates/fdx/Cargo.toml
       - name: Run tests with native FDX authority enabled
         if: matrix.native_authority
         env:
