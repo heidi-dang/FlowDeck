@@ -98,7 +98,18 @@ pub fn tree_paths(path: &Path, options: &TreeOptions) -> Result<TreeResult> {
         entries.push((entry, depth));
     }
 
-    // Check hard cap
+    // The walker is depth first; otherwise one large directory can consume
+    // the entire cap before its siblings are represented. Keep shallow
+    // entries first, directories before files, and stable lexical order.
+    entries.sort_by(|(a, ad), (b, bd)| {
+        ad.cmp(bd)
+            .then_with(|| {
+                b.file_type()
+                    .is_some_and(|t| t.is_dir())
+                    .cmp(&a.file_type().is_some_and(|t| t.is_dir()))
+            })
+            .then_with(|| a.path().cmp(b.path()))
+    });
     let truncated = entries.len() > MAX_NODES;
     if entries.len() > MAX_NODES {
         entries.truncate(MAX_NODES);

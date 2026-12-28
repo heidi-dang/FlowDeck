@@ -3,12 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn fdx_bin() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let debug = manifest.join("../../target/debug/fdx");
-    if debug.exists() {
-        return debug;
-    }
-    manifest.join("../../target/release/fdx")
+    PathBuf::from(env!("CARGO_BIN_EXE_fdx"))
 }
 
 #[test]
@@ -84,4 +79,28 @@ fn test_tree_depth_limit() {
     assert!(stdout.contains("a"), "should show a dir: {}", stdout);
     // depth 2 means a/b/ should be shown but not c.txt
     assert!(output.status.success());
+}
+
+#[test]
+fn large_first_directory_cannot_hide_shallow_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("a-large")).unwrap();
+    fs::create_dir(dir.path().join("z-src")).unwrap();
+    for i in 0..300 {
+        fs::write(
+            dir.path().join("a-large").join(format!("f{i}.rs")),
+            "fn f() {}",
+        )
+        .unwrap();
+    }
+    let tree = fdx::reader::tree::tree_paths(
+        dir.path(),
+        &fdx::reader::tree::TreeOptions {
+            depth: 2,
+            dirs_only: false,
+        },
+    )
+    .unwrap();
+    assert!(tree.truncated);
+    assert!(tree.root_node.children.iter().any(|x| x.name == "z-src"));
 }
