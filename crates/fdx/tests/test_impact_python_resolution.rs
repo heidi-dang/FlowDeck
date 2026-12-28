@@ -172,3 +172,34 @@ fn rust_crate_import_symbols_and_grouped_imports() {
             .collect()
     );
 }
+
+#[test]
+fn typescript_module_extensions_resolve_in_both_directions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "src/helper.mts", "export const a = 1;\n");
+    write(root, "src/other.cts", "export const b = 2;\n");
+    write(
+        root,
+        "src/main.ts",
+        "import {a} from './helper.mjs';\nimport {b} from './other.cjs';\n",
+    );
+    write(root, "src/reexport.mts", "export {b} from './other.cjs';\n");
+    assert_eq!(
+        inbound(root, "src/helper.mts"),
+        BTreeSet::from(["src/main.ts".to_owned()])
+    );
+    assert_eq!(
+        inbound(root, "src/other.cts"),
+        BTreeSet::from(["src/main.ts".to_owned(), "src/reexport.mts".to_owned()])
+    );
+    let result = analyze_impact(
+        &[root.join("src/main.ts")],
+        root,
+        1,
+        ImpactDirection::Both,
+        &AstCache::new(),
+    )
+    .unwrap();
+    assert_eq!(result[0].outbound.iter().filter(|d| d.resolved).count(), 2);
+}

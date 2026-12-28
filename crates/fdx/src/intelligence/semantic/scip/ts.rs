@@ -179,7 +179,10 @@ impl ScipTypescriptProvider {
 
     /// Whether the workspace root contains TypeScript/JavaScript sources.
     fn workspace_has_ts_sources(&self, repo_root: &Path) -> bool {
-        has_sources_with_extensions(repo_root, &["ts", "tsx", "js", "jsx", "mjs", "cjs"])
+        has_sources_with_extensions(
+            repo_root,
+            &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
+        )
     }
 
     #[allow(dead_code)]

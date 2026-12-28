@@ -199,7 +199,9 @@ fn extract_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<Vec
 
     match ext {
         "rs" => extract_rust_imports(path, source, root),
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => extract_js_imports(path, source, root),
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => {
+            extract_js_imports(path, source, root)
+        }
         "py" => extract_python_imports(path, source, root),
         "java" => extract_java_imports(path, source),
         _ => Ok(Vec::new()),
