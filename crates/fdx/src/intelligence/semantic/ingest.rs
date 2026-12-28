@@ -978,38 +978,6 @@ fn default_state(
     }
 }
 
-#[cfg(test)]
-mod language_tests {
-    use super::*;
-
-    #[test]
-    fn doc_language_infers_typescript_from_extension_when_scip_language_is_empty() {
-        let doc = ScipDocument {
-            relative_path: "src/example.ts".to_string(),
-            language: String::new(),
-            occurrences: Vec::new(),
-            symbols: Vec::new(),
-        };
-
-        assert_eq!(doc_language(&doc).unwrap(), LanguageId::TypeScript);
-    }
-
-    #[test]
-    fn doc_language_still_rejects_unknown_empty_language_extensions() {
-        let doc = ScipDocument {
-            relative_path: "src/example.py".to_string(),
-            language: String::new(),
-            occurrences: Vec::new(),
-            symbols: Vec::new(),
-        };
-
-        assert!(matches!(
-            doc_language(&doc),
-            Err(IngestError::UnknownLanguage(_))
-        ));
-    }
-}
-
 fn persisted_with_failure(
     persisted: Option<ProviderState>,
     provider_id: &str,
@@ -1058,4 +1026,36 @@ fn persist_failure_state(
     state::upsert_provider_state(&tx, &fail_state)?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn doc_language_infers_typescript_from_extension_when_scip_language_is_empty() {
+        let doc = ScipDocument {
+            relative_path: "src/example.ts".to_string(),
+            language: String::new(),
+            occurrences: Vec::new(),
+            symbols: Vec::new(),
+        };
+
+        assert_eq!(doc_language(&doc).unwrap(), LanguageId::TypeScript);
+    }
+
+    #[test]
+    fn doc_language_still_rejects_unknown_empty_language_extensions() {
+        let doc = ScipDocument {
+            relative_path: "src/example.py".to_string(),
+            language: String::new(),
+            occurrences: Vec::new(),
+            symbols: Vec::new(),
+        };
+
+        assert!(matches!(
+            doc_language(&doc),
+            Err(IngestError::UnknownLanguage(_))
+        ));
+    }
 }

@@ -37,6 +37,40 @@ pub const CONFIG_FILES: &[&str] = &[
     "rust-toolchain.toml",
 ];
 
+fn project_config_fingerprint(root: &Path) -> Result<String, std::io::Error> {
+    let root = root.canonicalize()?;
+    let mut paths: Vec<PathBuf> = CONFIG_FILES.iter().map(PathBuf::from).collect();
+    let mut visited = 0;
+    for entry in crate::reader::build_standard_walker(&root).build() {
+        let entry = entry.map_err(std::io::Error::other)?;
+        if !entry.file_type().is_some_and(|x| x.is_file()) {
+            continue;
+        }
+        visited += 1;
+        if visited > 50_000 || paths.len() > 1000 {
+            return Err(std::io::Error::other(
+                "Rust config discovery bound exceeded",
+            ));
+        }
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|x| x.to_str())
+            .is_some_and(|n| CONFIG_FILES.contains(&n))
+        {
+            paths.push(
+                path.strip_prefix(&root)
+                    .map_err(std::io::Error::other)?
+                    .to_path_buf(),
+            );
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let refs: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    fingerprint_config_files(&root, &refs)
+}
+
 fn executable_override() -> Option<PathBuf> {
     std::env::var_os("SCIP_RUST_BIN").map(PathBuf::from)
 }
@@ -259,8 +293,7 @@ impl SemanticProvider for ScipRustProvider {
                     SemanticProviderError::Failed(format!("cannot hash executable: {}", e))
                 })?;
         let version = persisted_version.unwrap_or("");
-        let config_files: Vec<&Path> = CONFIG_FILES.iter().map(Path::new).collect();
-        let config_fingerprint = fingerprint_config_files(repo_root, &config_files)?;
+        let config_fingerprint = project_config_fingerprint(repo_root)?;
         Ok(ProviderFingerprint::compute(
             version,
             &exec_identity,
@@ -283,8 +316,7 @@ impl SemanticProvider for ScipRustProvider {
         let version = inv.probe_version().ok_or_else(|| {
             SemanticProviderError::Failed("cannot probe rust SCIP provider version".to_string())
         })?;
-        let config_files: Vec<&Path> = CONFIG_FILES.iter().map(Path::new).collect();
-        let config_fingerprint = fingerprint_config_files(repo_root, &config_files)?;
+        let config_fingerprint = project_config_fingerprint(repo_root)?;
         Ok(ProviderFingerprint::compute(
             &version,
             &exec_identity,
@@ -486,6 +518,18 @@ mod tests {
         assert_eq!(p.passive_health(dir.path()), ProviderHealth::Unsupported);
         let d = p.discover(dir.path()).unwrap();
         assert!(d.reasons.iter().any(|r| r.contains("no Rust")));
+    }
+
+    #[test]
+    fn nested_cargo_config_changes_fingerprint() {
+        let d = tempfile::tempdir().unwrap();
+        let nested = d.path().join("crate");
+        std::fs::create_dir(&nested).unwrap();
+        let config = nested.join("Cargo.toml");
+        std::fs::write(&config, "[package]\nname='a'").unwrap();
+        let before = project_config_fingerprint(d.path()).unwrap();
+        std::fs::write(config, "[package]\nname='b'").unwrap();
+        assert_ne!(before, project_config_fingerprint(d.path()).unwrap());
     }
 
     #[test]

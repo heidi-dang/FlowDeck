@@ -41,12 +41,16 @@ pub fn analyze_impact(
     direction: ImpactDirection,
     cache: &AstCache,
 ) -> anyhow::Result<Vec<ImpactResult>> {
-    if depth > 1 { anyhow::bail!("Impact analysis depth > 1 is not supported until full multi-level dependency graph traversal is implemented; specify --depth 1"); }
+    if depth > 1 {
+        anyhow::bail!("Impact analysis depth > 1 is not supported until full multi-level dependency graph traversal is implemented; specify --depth 1");
+    }
     let mut results = Vec::new();
     // Parse each source once irrespective of requested target count.
     let inbound_index = if direction == ImpactDirection::In || direction == ImpactDirection::Both {
         build_inbound_index(root)?
-    } else { HashMap::new() };
+    } else {
+        HashMap::new()
+    };
 
     for target in targets {
         let target_str = target.to_string_lossy().to_string();
@@ -145,27 +149,46 @@ fn find_outbound_deps(
 fn build_inbound_index(root: &Path) -> anyhow::Result<HashMap<PathBuf, Vec<ImpactDep>>> {
     let mut index: HashMap<PathBuf, Vec<ImpactDep>> = HashMap::new();
     for file in collect_code_files(root)? {
-        let Ok(canonical) = file.canonicalize() else { continue };
-        let Ok(source) = std::fs::read_to_string(&canonical) else { continue };
+        let Ok(canonical) = file.canonicalize() else {
+            continue;
+        };
+        let Ok(source) = std::fs::read_to_string(&canonical) else {
+            continue;
+        };
         let imports = extract_imports(&canonical, &source, root)?;
-        let mut by_target: HashMap<PathBuf, (Vec<String>,Vec<usize>)> = HashMap::new();
+        let mut by_target: HashMap<PathBuf, (Vec<String>, Vec<usize>)> = HashMap::new();
         for import in imports {
-            let Some(path) = import.resolved_path else { continue };
-            let Ok(target) = path.canonicalize() else { continue };
-            if target == canonical { continue; }
-            let (symbols,lines) = by_target.entry(target).or_default();
-            symbols.push(import.name); lines.push(import.line_number);
+            let Some(path) = import.resolved_path else {
+                continue;
+            };
+            let Ok(target) = path.canonicalize() else {
+                continue;
+            };
+            if target == canonical {
+                continue;
+            }
+            let (symbols, lines) = by_target.entry(target).or_default();
+            symbols.push(import.name);
+            lines.push(import.line_number);
         }
-        for (target,(symbols,lines)) in by_target {
-            let name = target.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        for (target, (symbols, lines)) in by_target {
+            let name = target
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             index.entry(target).or_default().push(ImpactDep {
-                path: Some(canonical.to_string_lossy().into_owned()), resolved:true,
-                name, symbols_used:symbols, at_lines:lines, prototypes:Vec::new()
+                path: Some(canonical.to_string_lossy().into_owned()),
+                resolved: true,
+                name,
+                symbols_used: symbols,
+                at_lines: lines,
+                prototypes: Vec::new(),
             });
         }
     }
     for entries in index.values_mut() {
-        entries.sort_by(|a,b| a.path.cmp(&b.path));
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
     }
     Ok(index)
 }
@@ -184,37 +207,103 @@ fn extract_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<Vec
 }
 
 fn contained_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
-    if !candidate.is_file() { return None; }
+    if !candidate.is_file() {
+        return None;
+    }
     let path = candidate.canonicalize().ok()?;
     path.starts_with(root).then_some(path)
 }
 
 // Expand grouped imports and aliases without treating comments as imports.
-fn rust_use_paths(node: tree_sitter::Node<'_>, source: &str, prefix: &str, output: &mut Vec<String>) -> anyhow::Result<()> {
-    let join = |tail: &str| if prefix.is_empty() { tail.to_string() } else if tail == "self" || tail.is_empty() { prefix.to_string() } else { format!("{prefix}::{tail}") };
+fn rust_use_paths(
+    node: tree_sitter::Node<'_>,
+    source: &str,
+    prefix: &str,
+    output: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let join = |tail: &str| {
+        if prefix.is_empty() {
+            tail.to_string()
+        } else if tail == "self" || tail.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}::{tail}")
+        }
+    };
     match node.kind() {
         "use_list" => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                if child.kind() != "line_comment" && child.kind() != "block_comment" { rust_use_paths(child, source, prefix, output)?; }
+                if child.kind() != "line_comment" && child.kind() != "block_comment" {
+                    rust_use_paths(child, source, prefix, output)?;
+                }
             }
         }
         "scoped_use_list" => {
-            let path = node.child_by_field_name("path").map(|n| n.utf8_text(source.as_bytes())).transpose()?.unwrap_or("");
+            let path = node
+                .child_by_field_name("path")
+                .map(|n| n.utf8_text(source.as_bytes()))
+                .transpose()?
+                .unwrap_or("");
             if let Some(list) = node.child_by_field_name("list") {
                 rust_use_paths(list, source, &join(path), output)?;
             }
         }
         "use_as_clause" => {
-            if let Some(path) = node.child_by_field_name("path") { rust_use_paths(path, source, prefix, output)?; }
+            if let Some(path) = node.child_by_field_name("path") {
+                rust_use_paths(path, source, prefix, output)?;
+            }
         }
         _ => output.push(join(node.utf8_text(source.as_bytes())?)),
     }
     Ok(())
 }
 
-fn rust_module_dir(file: &Path) -> PathBuf {
+fn rust_crate_root(root: &Path, file: &Path) -> Option<PathBuf> {
+    let crate_dir = file
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(root))
+        .find(|p| p.join("Cargo.toml").is_file())?;
+    let config = crate_dir.join("Cargo.toml");
+    let text = std::fs::read_to_string(config).ok()?;
+    if text.len() > 1024 * 1024 {
+        return None;
+    }
+    let manifest: toml::Value = toml::from_str(&text).ok()?;
+    let mut candidates = Vec::new();
+    if let Some(path) = manifest
+        .get("lib")
+        .and_then(|x| x.get("path"))
+        .and_then(|x| x.as_str())
+    {
+        candidates.push(crate_dir.join(path));
+    }
+    if let Some(bins) = manifest.get("bin").and_then(|x| x.as_array()) {
+        for bin in bins {
+            if let Some(path) = bin.get("path").and_then(|x| x.as_str()) {
+                candidates.push(crate_dir.join(path));
+            }
+        }
+    }
+    candidates.extend([crate_dir.join("src/lib.rs"), crate_dir.join("src/main.rs")]);
+    candidates
+        .into_iter()
+        .filter_map(|p| contained_file(root, &p))
+        .filter(|p| p.parent().is_some_and(|dir| file.starts_with(dir)))
+        .max_by_key(|p| {
+            (
+                p == file,
+                p.parent().map_or(0, |dir| dir.components().count()),
+            )
+        })
+}
+
+fn rust_module_dir(root: &Path, file: &Path) -> PathBuf {
     let parent = file.parent().unwrap_or(Path::new("."));
+    if rust_crate_root(root, file).as_deref() == Some(file) {
+        return parent.to_path_buf();
+    }
     match file.file_stem().and_then(|s| s.to_str()) {
         Some("lib" | "main" | "mod") | None => parent.to_path_buf(),
         Some(stem) => parent.join(stem),
@@ -227,16 +316,23 @@ fn resolve_rust_use(root: &Path, file: &Path, use_path: &str) -> Option<PathBuf>
     let mut offset = 1;
     match parts.first().copied()? {
         "crate" => {
-            // Nearest enclosing crate, rather than process working directory.
-            base = file.ancestors().skip(1).take_while(|p| p.starts_with(root))
-                .find(|p| p.join("Cargo.toml").is_file()).map(|p| p.join("src"))
-                .unwrap_or_else(|| if file.starts_with(root.join("src")) { root.join("src") } else { root.to_path_buf() });
+            base = rust_crate_root(root, file)
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| {
+                    if file.starts_with(root.join("src")) {
+                        root.join("src")
+                    } else {
+                        root.to_path_buf()
+                    }
+                });
         }
-        "self" => base = rust_module_dir(file),
+        "self" => base = rust_module_dir(root, file),
         "super" => {
-            base = rust_module_dir(file);
+            base = rust_module_dir(root, file);
             for part in &parts {
-                if *part != "super" { break; }
+                if *part != "super" {
+                    break;
+                }
                 base = base.parent()?.to_path_buf();
                 offset += 1;
             }
@@ -244,13 +340,21 @@ fn resolve_rust_use(root: &Path, file: &Path, use_path: &str) -> Option<PathBuf>
         }
         _ => return None,
     }
-    if !base.starts_with(root) { return None; }
+    if !base.starts_with(root) {
+        return None;
+    }
     // A suffix may be a symbol; resolve the longest existing module prefix.
     let mut resolved = None;
     for part in &parts[offset..] {
-        if part.is_empty() || !part.chars().all(|c| c == '_' || c.is_alphanumeric()) { break; }
+        if part.is_empty() || !part.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+            break;
+        }
         base.push(part);
-        if let Some(found) = contained_file(root, &base.with_extension("rs")).or_else(|| contained_file(root, &base.join("mod.rs"))) { resolved = Some(found); }
+        if let Some(found) = contained_file(root, &base.with_extension("rs"))
+            .or_else(|| contained_file(root, &base.join("mod.rs")))
+        {
+            resolved = Some(found);
+        }
     }
     resolved
 }
@@ -258,7 +362,9 @@ fn resolve_rust_use(root: &Path, file: &Path, use_path: &str) -> Option<PathBuf>
 fn extract_rust_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<Vec<ImportRef>> {
     let root = root.canonicalize()?;
     let file = path.canonicalize()?;
-    if !file.starts_with(&root) { return Ok(Vec::new()); }
+    if !file.starts_with(&root) {
+        return Ok(Vec::new());
+    }
     let tree = parse_source(source, tree_sitter_rust::LANGUAGE.into())?;
     let mut nodes = vec![tree.root_node()];
     let mut imports = Vec::new();
@@ -266,16 +372,27 @@ fn extract_rust_imports(path: &Path, source: &str, root: &Path) -> anyhow::Resul
         let line_number = node.start_position().row + 1;
         if node.kind() == "use_declaration" {
             let mut paths = Vec::new();
-            if let Some(arg) = node.child_by_field_name("argument") { rust_use_paths(arg, source, "", &mut paths)?; }
+            if let Some(arg) = node.child_by_field_name("argument") {
+                rust_use_paths(arg, source, "", &mut paths)?;
+            }
             for name in paths {
-                imports.push(ImportRef { resolved_path: resolve_rust_use(&root, &file, &name), name, line_number });
+                imports.push(ImportRef {
+                    resolved_path: resolve_rust_use(&root, &file, &name),
+                    name,
+                    line_number,
+                });
             }
         } else if node.kind() == "mod_item" && node.child_by_field_name("body").is_none() {
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = name_node.utf8_text(source.as_bytes())?.to_string();
-                let base = rust_module_dir(&file).join(&name);
-                let resolved_path = contained_file(&root, &base.with_extension("rs")).or_else(|| contained_file(&root,&base.join("mod.rs")));
-                imports.push(ImportRef { name, resolved_path, line_number });
+                let base = rust_module_dir(&root, &file).join(&name);
+                let resolved_path = contained_file(&root, &base.with_extension("rs"))
+                    .or_else(|| contained_file(&root, &base.join("mod.rs")));
+                imports.push(ImportRef {
+                    name,
+                    resolved_path,
+                    line_number,
+                });
             }
         } else {
             let mut cursor = node.walk();
@@ -289,15 +406,20 @@ fn extract_rust_imports(path: &Path, source: &str, root: &Path) -> anyhow::Resul
 fn extract_js_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<Vec<ImportRef>> {
     let root = root.canonicalize()?;
     let file = path.canonicalize()?;
-    if !file.starts_with(&root) { return Ok(Vec::new()); }
-    let provider = detect_language(path).ok_or_else(|| anyhow::anyhow!("Unsupported JS/TS grammar"))?;
+    if !file.starts_with(&root) {
+        return Ok(Vec::new());
+    }
+    let provider =
+        detect_language(path).ok_or_else(|| anyhow::anyhow!("Unsupported JS/TS grammar"))?;
     let tree = parse_source(source, (provider.grammar)())?;
     let mut nodes = vec![tree.root_node()];
     let mut imports = Vec::new();
     while let Some(node) = nodes.pop() {
         let mut specifier = None;
         match node.kind() {
-            "import_statement" | "export_statement" => specifier = node.child_by_field_name("source"),
+            "import_statement" | "export_statement" => {
+                specifier = node.child_by_field_name("source")
+            }
             "call_expression" => {
                 if let Some(func) = node.child_by_field_name("function") {
                     let name = func.utf8_text(source.as_bytes())?;
@@ -313,9 +435,13 @@ fn extract_js_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<
         if let Some(spec) = specifier {
             let raw = spec.utf8_text(source.as_bytes())?;
             if raw.len() >= 2 && !raw.contains('\\') {
-                let name = raw[1..raw.len()-1].to_string();
+                let name = raw[1..raw.len() - 1].to_string();
                 let resolved_path = resolve_relative_path(&file, &name, &root);
-                imports.push(ImportRef { name, resolved_path, line_number: node.start_position().row+1 });
+                imports.push(ImportRef {
+                    name,
+                    resolved_path,
+                    line_number: node.start_position().row + 1,
+                });
             }
         }
         let mut cursor = node.walk();
@@ -328,7 +454,11 @@ fn extract_js_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<
 // Resolve explicit static Python imports, not strings/comments or runtime imports.
 // The selected project root and its conventional src layout are the search roots.
 // Paths that cannot be established within the project remain unresolved.
-fn extract_python_imports(path: &Path, source: &str, root: &Path) -> anyhow::Result<Vec<ImportRef>> {
+fn extract_python_imports(
+    path: &Path,
+    source: &str,
+    root: &Path,
+) -> anyhow::Result<Vec<ImportRef>> {
     let root = root.canonicalize()?;
     let file = path.canonicalize()?;
     if !file.starts_with(&root) {
@@ -350,7 +480,11 @@ fn extract_python_imports(path: &Path, source: &str, root: &Path) -> anyhow::Res
                 for base in bases {
                     for resolved in python_module_files(&root, &base) {
                         found = true;
-                        imports.push(ImportRef { name: module_name.clone(), resolved_path: Some(resolved), line_number });
+                        imports.push(ImportRef {
+                            name: module_name.clone(),
+                            resolved_path: Some(resolved),
+                            line_number,
+                        });
                     }
                     // A from-import can refer to a package's submodule as well as
                     // to a symbol in its __init__.py. Retain both plausible edges.
@@ -360,14 +494,22 @@ fn extract_python_imports(path: &Path, source: &str, root: &Path) -> anyhow::Res
                             if let Some(suffix) = python_dotted_path(&name) {
                                 for resolved in python_module_files(&root, &base.join(suffix)) {
                                     found = true;
-                                    imports.push(ImportRef { name: format!("{module_name}.{name}"), resolved_path: Some(resolved), line_number });
+                                    imports.push(ImportRef {
+                                        name: format!("{module_name}.{name}"),
+                                        resolved_path: Some(resolved),
+                                        line_number,
+                                    });
                                 }
                             }
                         }
                     }
                 }
                 if !found {
-                    imports.push(ImportRef { name: module_name, resolved_path: None, line_number });
+                    imports.push(ImportRef {
+                        name: module_name,
+                        resolved_path: None,
+                        line_number,
+                    });
                 }
             } else {
                 for name_node in names {
@@ -376,11 +518,19 @@ fn extract_python_imports(path: &Path, source: &str, root: &Path) -> anyhow::Res
                     for base in python_module_bases(&root, &file, &name) {
                         for resolved in python_module_files(&root, &base) {
                             found = true;
-                            imports.push(ImportRef { name: name.clone(), resolved_path: Some(resolved), line_number });
+                            imports.push(ImportRef {
+                                name: name.clone(),
+                                resolved_path: Some(resolved),
+                                line_number,
+                            });
                         }
                     }
                     if !found {
-                        imports.push(ImportRef { name, resolved_path: None, line_number });
+                        imports.push(ImportRef {
+                            name,
+                            resolved_path: None,
+                            line_number,
+                        });
                     }
                 }
             }
@@ -390,14 +540,26 @@ fn extract_python_imports(path: &Path, source: &str, root: &Path) -> anyhow::Res
             nodes.extend(children.into_iter().rev());
         }
     }
-    imports.sort_by(|a,b| (a.line_number, &a.name, &a.resolved_path).cmp(&(b.line_number, &b.name, &b.resolved_path)));
-    imports.dedup_by(|a,b| a.line_number == b.line_number && a.name == b.name && a.resolved_path == b.resolved_path);
+    imports.sort_by(|a, b| {
+        (a.line_number, &a.name, &a.resolved_path).cmp(&(b.line_number, &b.name, &b.resolved_path))
+    });
+    imports.dedup_by(|a, b| {
+        a.line_number == b.line_number && a.name == b.name && a.resolved_path == b.resolved_path
+    });
     Ok(imports)
 }
 
 fn python_import_text(node: tree_sitter::Node<'_>, source: &str) -> anyhow::Result<String> {
-    let name = if node.kind() == "aliased_import" { node.child_by_field_name("name").unwrap_or(node) } else { node };
-    Ok(name.utf8_text(source.as_bytes())?.chars().filter(|c| !c.is_whitespace()).collect())
+    let name = if node.kind() == "aliased_import" {
+        node.child_by_field_name("name").unwrap_or(node)
+    } else {
+        node
+    };
+    Ok(name
+        .utf8_text(source.as_bytes())?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect())
 }
 
 fn python_dotted_path(name: &str) -> Option<PathBuf> {
@@ -414,33 +576,55 @@ fn python_dotted_path(name: &str) -> Option<PathBuf> {
 fn python_module_bases(root: &Path, file: &Path, name: &str) -> Vec<PathBuf> {
     let dots = name.bytes().take_while(|&b| b == b'.').count();
     let suffix = &name[dots..];
-    let relative = if suffix.is_empty() { PathBuf::new() } else if let Some(path) = python_dotted_path(suffix) { path } else { return Vec::new() };
+    let relative = if suffix.is_empty() {
+        PathBuf::new()
+    } else if let Some(path) = python_dotted_path(suffix) {
+        path
+    } else {
+        return Vec::new();
+    };
     if dots == 0 {
         return vec![root.join(&relative), root.join("src").join(relative)];
     }
-    let Some(mut base) = file.parent() else { return Vec::new() };
+    let Some(mut base) = file.parent() else {
+        return Vec::new();
+    };
     // A src-layout source directory is a search root, not a package ancestor.
     let src = root.join("src");
-    let boundary = if file.starts_with(&src) { src.as_path() } else { root };
+    let boundary = if file.starts_with(&src) {
+        src.as_path()
+    } else {
+        root
+    };
     for _ in 1..dots {
-        let Some(parent) = base.parent() else { return Vec::new() };
-        if parent == boundary || !parent.starts_with(boundary) { return Vec::new(); }
+        let Some(parent) = base.parent() else {
+            return Vec::new();
+        };
+        if parent == boundary || !parent.starts_with(boundary) {
+            return Vec::new();
+        }
         base = parent;
     }
-    if base == boundary || !base.starts_with(boundary) { return Vec::new(); }
+    if base == boundary || !base.starts_with(boundary) {
+        return Vec::new();
+    }
     vec![base.join(relative)]
 }
 
 fn python_module_files(root: &Path, base: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if !base.starts_with(root) { return files; }
+    if !base.starts_with(root) {
+        return files;
+    }
     // A package takes precedence over a same-name module in a search location.
     let package = base.join("__init__.py");
     let module = base.with_extension("py");
     let candidate = if package.is_file() { package } else { module };
     if candidate.is_file() {
         if let Ok(path) = candidate.canonicalize() {
-            if path.starts_with(root) { files.push(path); }
+            if path.starts_with(root) {
+                files.push(path);
+            }
         }
     }
     files
@@ -491,9 +675,13 @@ fn extract_java_imports(_path: &Path, source: &str) -> anyhow::Result<Vec<Import
 }
 
 fn resolve_relative_path(current: &Path, import_path: &str, root: &Path) -> Option<PathBuf> {
-    if !(import_path.starts_with("./") || import_path.starts_with("../")) { return None; }
+    if !(import_path.starts_with("./") || import_path.starts_with("../")) {
+        return None;
+    }
     let resolved = current.parent()?.join(import_path);
-    if let Some(path) = contained_file(root, &resolved) { return Some(path); }
+    if let Some(path) = contained_file(root, &resolved) {
+        return Some(path);
+    }
     let ext = resolved.extension().and_then(|s| s.to_str());
     let variants: &[&str] = match ext {
         Some("js") => &["ts", "tsx", "jsx"],
@@ -503,10 +691,14 @@ fn resolve_relative_path(current: &Path, import_path: &str, root: &Path) -> Opti
         _ => &[],
     };
     for ext in variants {
-        if let Some(path) = contained_file(root, &resolved.with_extension(ext)) { return Some(path); }
+        if let Some(path) = contained_file(root, &resolved.with_extension(ext)) {
+            return Some(path);
+        }
     }
-    for ext in &["ts","tsx","js","jsx","mjs","cjs","mts","cts"] {
-        if let Some(path) = contained_file(root,&resolved.join(format!("index.{ext}"))) { return Some(path); }
+    for ext in &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"] {
+        if let Some(path) = contained_file(root, &resolved.join(format!("index.{ext}"))) {
+            return Some(path);
+        }
     }
     None
 }

@@ -4,6 +4,7 @@ pub mod diff;
 pub mod git;
 pub mod grep;
 pub mod impact;
+pub mod impact_page;
 pub mod lint;
 pub mod ls;
 pub mod outline;
@@ -26,13 +27,9 @@ pub fn build_standard_walker(path: &Path) -> WalkBuilder {
     builder.hidden(false);
     builder.filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
-        if name.starts_with(".opencode")
+        !(name.starts_with(".opencode")
             || name.starts_with("session_export")
-            || name.starts_with(".fd-plan")
-        {
-            return false;
-        }
-        true
+            || name.starts_with(".fd-plan"))
     });
     builder
 }

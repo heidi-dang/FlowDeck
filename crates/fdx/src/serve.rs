@@ -400,18 +400,10 @@ fn handle_impact(
     };
     match impact::analyze_impact(&targets, &impact_root, depth, direction, cache) {
         Ok(results) => {
-            let value: Vec<serde_json::Value> = results
-                .iter()
-                .map(|r| {
-                    serde_json::json!({
-                        "target": r.target,
-                        "depth": r.depth,
-                        "outbound": r.outbound,
-                        "inbound": r.inbound
-                    })
-                })
-                .collect();
-            format_ok(id, serde_json::json!(value))
+            match crate::reader::impact_page::direct_page(&results, &impact_root, args) {
+                Ok(value) => format_ok(id, value),
+                Err(e) => format_err(id, e.to_string()),
+            }
         }
         Err(e) => format_err(id, format!("impact error: {}", e)),
     }
@@ -449,6 +441,13 @@ fn handle_evidence_graph_v1(
             "files": report.files,
             "nodes": report.nodes,
             "edges": report.edges,
+            "coverage": {
+                "file_inventory_count": report.files,
+                "graph_node_count": report.nodes,
+                "graph_edge_count": report.edges,
+                "semantic_completeness": "not_inferred_from_file_freshness",
+                "static_import_query": "impact returns bounded repository-local AST evidence; dynamic imports and FFI are not guaranteed"
+            },
             "journal_mode": report.journal_mode,
             "foreign_keys": report.foreign_keys,
             "busy_timeout": report.busy_timeout,
@@ -470,7 +469,10 @@ fn handle_impact_v2(
 
     match crate::intelligence::change::traverse::analyze_impact_v2(root, base, head, depth) {
         Ok(res) => match serde_json::to_value(&res) {
-            Ok(v) => format_ok(id, v),
+            Ok(v) => match crate::reader::impact_page::transitive_page(v, args) {
+                Ok(page) => format_ok(id, page),
+                Err(e) => format_err(id, e.to_string()),
+            },
             Err(e) => format_err(id, format!("serialization error: {}", e)),
         },
         Err(e) => format_err(id, format!("impact-v2 error: {}", e)),
