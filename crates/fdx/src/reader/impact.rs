@@ -41,14 +41,12 @@ pub fn analyze_impact(
     direction: ImpactDirection,
     cache: &AstCache,
 ) -> anyhow::Result<Vec<ImpactResult>> {
+    if depth > 1 { anyhow::bail!("Impact analysis depth > 1 is not supported until full multi-level dependency graph traversal is implemented; specify --depth 1"); }
     let mut results = Vec::new();
-
-    // Pre-index all code files under root
-    let all_files = collect_code_files(root)?;
-    let file_index: HashMap<PathBuf, String> = all_files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok().map(|s| (p.clone(), s)))
-        .collect();
+    // Parse each source once irrespective of requested target count.
+    let inbound_index = if direction == ImpactDirection::In || direction == ImpactDirection::Both {
+        build_inbound_index(root)?
+    } else { HashMap::new() };
 
     for target in targets {
         let target_str = target.to_string_lossy().to_string();
@@ -60,35 +58,12 @@ pub fn analyze_impact(
         let mut outbound = Vec::new();
         let mut inbound = Vec::new();
 
-        if depth > 1 {
-            anyhow::bail!("Impact analysis depth > 1 is not supported until full multi-level dependency graph traversal is implemented; specify --depth 1");
-        }
-
         if direction == ImpactDirection::Out || direction == ImpactDirection::Both {
-            let direct = find_outbound_deps(target, &target_source, root, &file_index, cache)?;
-            outbound.extend(direct);
+            outbound = find_outbound_deps(target, &target_source, root, cache)?;
         }
-
         if direction == ImpactDirection::In || direction == ImpactDirection::Both {
-            inbound = find_inbound_deps(target, root, &file_index)?;
-
-            if depth >= 2 {
-                let mut seen = HashSet::new();
-
-                for dep in &inbound {
-                    if let Some(ref path_str) = dep.path {
-                        let dep_path = PathBuf::from(path_str);
-                        if seen.contains(&dep_path) {
-                            continue;
-                        }
-                        seen.insert(dep_path.clone());
-                        // Find what imports this inbound file (one more hop)
-                        if let Ok(_next) = find_inbound_deps(&dep_path, root, &file_index) {
-                            // Not adding to keep result focused
-                        }
-                    }
-                }
-            }
+            let canonical = target.canonicalize().unwrap_or_else(|_| target.clone());
+            inbound = inbound_index.get(&canonical).cloned().unwrap_or_default();
         }
 
         results.push(ImpactResult {
@@ -126,7 +101,6 @@ fn find_outbound_deps(
     target: &Path,
     source: &str,
     root: &Path,
-    _file_index: &HashMap<PathBuf, String>,
     cache: &AstCache,
 ) -> anyhow::Result<Vec<ImpactDep>> {
     let imports = extract_imports(target, source, root)?;
@@ -168,54 +142,32 @@ fn find_outbound_deps(
     Ok(deps)
 }
 
-fn find_inbound_deps(
-    target: &Path,
-    root: &Path,
-    file_index: &HashMap<PathBuf, String>,
-) -> anyhow::Result<Vec<ImpactDep>> {
-    let mut deps = Vec::new();
-    let target_canonical = target
-        .canonicalize()
-        .unwrap_or_else(|_| target.to_path_buf());
-
-    for (file_path, source) in file_index {
-        if file_path == &target_canonical {
-            continue;
+fn build_inbound_index(root: &Path) -> anyhow::Result<HashMap<PathBuf, Vec<ImpactDep>>> {
+    let mut index: HashMap<PathBuf, Vec<ImpactDep>> = HashMap::new();
+    for file in collect_code_files(root)? {
+        let Ok(canonical) = file.canonicalize() else { continue };
+        let Ok(source) = std::fs::read_to_string(&canonical) else { continue };
+        let imports = extract_imports(&canonical, &source, root)?;
+        let mut by_target: HashMap<PathBuf, (Vec<String>,Vec<usize>)> = HashMap::new();
+        for import in imports {
+            let Some(path) = import.resolved_path else { continue };
+            let Ok(target) = path.canonicalize() else { continue };
+            if target == canonical { continue; }
+            let (symbols,lines) = by_target.entry(target).or_default();
+            symbols.push(import.name); lines.push(import.line_number);
         }
-
-        let imports = extract_imports(file_path, source, root)?;
-        let mut used_symbols = Vec::new();
-        let mut used_lines = Vec::new();
-
-        for imp in imports {
-            if let Some(ref resolved) = imp.resolved_path {
-                let resolved_canonical =
-                    resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
-                if resolved_canonical == target_canonical {
-                    used_symbols.push(imp.name.clone());
-                    used_lines.push(imp.line_number);
-                }
-            }
-        }
-
-        if !used_symbols.is_empty() {
-            deps.push(ImpactDep {
-                path: Some(file_path.to_string_lossy().to_string()),
-                resolved: true,
-                name: target
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string(),
-                symbols_used: used_symbols,
-                at_lines: used_lines,
-                prototypes: Vec::new(),
+        for (target,(symbols,lines)) in by_target {
+            let name = target.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            index.entry(target).or_default().push(ImpactDep {
+                path: Some(canonical.to_string_lossy().into_owned()), resolved:true,
+                name, symbols_used:symbols, at_lines:lines, prototypes:Vec::new()
             });
         }
     }
-
-    deps.sort_by(|a,b| a.path.cmp(&b.path));
-    Ok(deps)
+    for entries in index.values_mut() {
+        entries.sort_by(|a,b| a.path.cmp(&b.path));
+    }
+    Ok(index)
 }
 
 /// Extract imports from a source file. Best-effort per language.
