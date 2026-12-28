@@ -75,7 +75,8 @@ jobs:
         run: node scripts/check-coverage.mjs
   test-matrix:
     name: Test Matrix (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -461,7 +462,8 @@ jobs:
 
   local-installer:
     name: Local Installer (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -490,7 +492,8 @@ jobs:
 
   packed-cli-matrix:
     name: Packed CLI (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Pin the macOS 26 ARM64 standard image behind macos-latest; retain the same matrix gates.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
